@@ -91,6 +91,13 @@ class Decorator implements CanListStoredFeatures, CanSetManyFeaturesForScopes, D
     protected $nameMap = [];
 
     /**
+     * Map of feature names to their before hooks.
+     *
+     * @var array<string, callable>
+     */
+    protected $beforeHooks = [];
+
+    /**
      * Create a new driver decorator instance.
      *
      * @param  string  $name
@@ -171,6 +178,18 @@ class Decorator implements CanListStoredFeatures, CanSetManyFeaturesForScopes, D
 
             return $this->resolve($feature, fn () => false, $scope);
         });
+    }
+
+    /**
+     * Register a before hook for the given feature.
+     *
+     * @param  \BackedEnum|\UnitEnum|string  $feature
+     * @param  callable  $callback
+     * @return void
+     */
+    public function before($feature, $callback)
+    {
+        $this->beforeHooks[(string) enum_value($feature)] = $callback;
     }
 
     /**
@@ -346,7 +365,7 @@ class Decorator implements CanListStoredFeatures, CanSetManyFeaturesForScopes, D
                 return $resolved;
             }
 
-            $before = $this->container->make($this->implementationClass($feature))->before(...);
+            $before = $this->beforeHook($feature);
 
             foreach ($scopes as $index => $scope) {
                 $value = $this->resolveBeforeHook($feature, $scope, $before);
@@ -445,7 +464,7 @@ class Decorator implements CanListStoredFeatures, CanSetManyFeaturesForScopes, D
         }
 
         $before = $this->hasBeforeHook($feature)
-            ? $this->container->make($this->implementationClass($feature))->before(...)
+            ? $this->beforeHook($feature)
             : fn () => null;
 
         $value = $this->resolveBeforeHook($feature, $scope, $before) ?? $this->driver->get($feature, $scope);
@@ -764,9 +783,25 @@ class Decorator implements CanListStoredFeatures, CanSetManyFeaturesForScopes, D
      */
     protected function hasBeforeHook($feature)
     {
+        if (isset($this->beforeHooks[$feature])) {
+            return true;
+        }
+
         $implementation = $this->implementationClass($feature);
 
         return is_string($implementation) && class_exists($implementation) && method_exists($implementation, 'before');
+    }
+
+    /**
+     * Retrieve the before hook for the given feature.
+     *
+     * @param  string  $feature
+     * @return callable
+     */
+    protected function beforeHook($feature)
+    {
+        return $this->beforeHooks[$feature]
+            ?? $this->container->make($this->implementationClass($feature))->before(...);
     }
 
     /**
