@@ -15,6 +15,7 @@ use Laravel\Pennant\Contracts\CanSetManyFeaturesForScopes;
 use Laravel\Pennant\Contracts\DefinesFeaturesExternally;
 use Laravel\Pennant\Contracts\Driver;
 use Laravel\Pennant\Contracts\FeatureScopeable;
+use Laravel\Pennant\Contracts\FeatureScopeCascadeable;
 use Laravel\Pennant\Contracts\HasFlushableCache;
 use Laravel\Pennant\Events\AllFeaturesPurged;
 use Laravel\Pennant\Events\DynamicallyRegisteringFeatureClass;
@@ -335,46 +336,60 @@ class Decorator implements CanListStoredFeatures, CanSetManyFeaturesForScopes, D
             return [];
         }
 
-        $hasUnresolvedFeatures = false;
+        $cascades = $features->map(fn ($scopes, $feature) => array_map(
+            fn ($scope) => $this->scopeCascade($feature, $scope), $scopes
+        ));
 
-        $resolvedBefore = $features->reduce(function ($resolved, $scopes, $feature) use (&$hasUnresolvedFeatures) {
-            $resolved[$feature] = [];
+        $cascading = $features->map(fn ($scopes, $feature) => Collection::make($scopes)
+            ->filter(fn ($scope) => $scope instanceof FeatureScopeCascadeable)
+            ->flatMap(fn ($scope, $index) => $cascades[$feature][$index])
+            ->map(fn ($scope) => Feature::serializeScope($scope))
+            ->all());
 
+        $levels = $cascades->map(fn ($cascades) => Collection::make($cascades)
+            ->collapse()
+            ->uniqueStrict(fn ($scope) => Feature::serializeScope($scope))
+            ->values()
+            ->all());
+
+        $resolvedBefore = $levels->map(function ($scopes, $feature) use ($cascading) {
             if (! $this->hasBeforeHook($feature)) {
-                $hasUnresolvedFeatures = true;
-
-                return $resolved;
+                return [];
             }
 
             $before = $this->container->make($this->implementationClass($feature))->before(...);
 
-            foreach ($scopes as $index => $scope) {
-                $value = $this->resolveBeforeHook($feature, $scope, $before);
+            return Collection::make($scopes)
+                ->map(fn ($scope) => $this->resolveBeforeHook(
+                    $feature, $scope, $before, in_array(Feature::serializeScope($scope), $cascading[$feature], true)
+                ))
+                ->reject(fn ($value) => $value === null)
+                ->all();
+        })->all();
 
-                if ($value !== null) {
-                    $resolved[$feature][$index] = $value;
-                } else {
-                    $hasUnresolvedFeatures = true;
-                }
-            }
-
-            return $resolved;
-        }, []);
+        $unresolved = $levels
+            ->map(fn ($scopes, $feature) => array_diff_key($scopes, $resolvedBefore[$feature]))
+            ->reject(fn ($scopes) => $scopes === []);
 
         $results = array_replace_recursive(
-            $features->all(),
+            $levels->all(),
             $resolvedBefore,
-            $hasUnresolvedFeatures ? $this->driver->getAll($features->map(function ($scopes, $feature) use ($resolvedBefore) {
-                return array_diff_key($scopes, $resolvedBefore[$feature]);
-            })->all()) : [],
+            $unresolved->isEmpty() ? [] : $this->driver->getAll($unresolved->all()),
         );
 
-        $features->flatMap(fn ($scopes, $key) => Collection::make($scopes)
-            ->zip($results[$key])
-            ->map(fn ($scopes) => $scopes->push($key)))
-            ->each(fn ($value) => $this->putInCache($value[2], $value[0], $value[1]));
+        return $cascades->map(function ($cascades, $feature) use ($levels, $results) {
+            $values = [];
 
-        return $results;
+            foreach ($levels[$feature] as $index => $scope) {
+                $this->putInCache($feature, $scope, $results[$feature][$index]);
+
+                $values[Feature::serializeScope($scope)] = $results[$feature][$index];
+            }
+
+            return array_map(fn ($cascade) => Collection::make($cascade)
+                ->map(fn ($scope) => $values[Feature::serializeScope($scope)])
+                ->first(fn ($value) => $value !== false, false), $cascades);
+        })->all();
     }
 
     /**
@@ -389,7 +404,8 @@ class Decorator implements CanListStoredFeatures, CanSetManyFeaturesForScopes, D
     {
         return $this->normalizeFeaturesToLoad($features)
             ->map(fn ($scopes, $feature) => Collection::make($scopes)
-                ->reject(fn ($scope) => $this->isCached($feature, $scope))
+                ->reject(fn ($scope) => Collection::make($this->scopeCascade($feature, $scope))
+                    ->every(fn ($scope) => $this->isCached($feature, $scope)))
                 ->all())
             ->reject(fn ($scopes) => $scopes === [])
             ->map(fn ($scopes, $feature) => ['feature' => $feature, 'scope' => $scopes])
@@ -412,11 +428,8 @@ class Decorator implements CanListStoredFeatures, CanSetManyFeaturesForScopes, D
                 ? [$value => Collection::make([$this->defaultScope()])]
                 : [$key => Collection::wrap($value)]))
             ->mapWithKeys(fn ($scopes, $feature) => [
-                $this->resolveFeature($feature) => $scopes,
-            ])
-            ->map(
-                fn ($scopes) => $scopes->map(fn ($scope) => $this->resolveScope($scope))->all()
-            );
+                $this->resolveFeature($feature) => $scopes->all(),
+            ]);
     }
 
     /**
@@ -431,16 +444,33 @@ class Decorator implements CanListStoredFeatures, CanSetManyFeaturesForScopes, D
     {
         $feature = $this->resolveFeature($feature);
 
-        $scope = $this->resolveScope($scope);
+        $cascading = $scope instanceof FeatureScopeCascadeable;
 
+        $value = Collection::make($this->scopeCascade($feature, $scope))
+            ->map(fn ($scope) => $this->getForScope($feature, $scope, $cascading))
+            ->first(fn ($value) => $value !== false, false);
+
+        Event::dispatch(new FeatureRetrieved($feature, $this->resolveScope($scope), $value));
+
+        return $value;
+    }
+
+    /**
+     * Retrieve a feature flag's value for a single, resolved scope.
+     *
+     * @param  string  $feature
+     * @param  mixed  $scope
+     * @param  bool  $cascading
+     * @return mixed
+     */
+    protected function getForScope($feature, $scope, $cascading)
+    {
         $item = $this->cache
             ->whereStrict('scope', Feature::serializeScope($scope))
             ->whereStrict('feature', $feature)
             ->first();
 
         if ($item !== null) {
-            Event::dispatch(new FeatureRetrieved($feature, $scope, $item['value']));
-
             return $item['value'];
         }
 
@@ -448,13 +478,55 @@ class Decorator implements CanListStoredFeatures, CanSetManyFeaturesForScopes, D
             ? $this->container->make($this->implementationClass($feature))->before(...)
             : fn () => null;
 
-        $value = $this->resolveBeforeHook($feature, $scope, $before) ?? $this->driver->get($feature, $scope);
+        $value = $this->resolveBeforeHook($feature, $scope, $before, $cascading) ?? $this->driver->get($feature, $scope);
 
         $this->putInCache($feature, $scope, $value);
 
-        Event::dispatch(new FeatureRetrieved($feature, $scope, $value));
-
         return $value;
+    }
+
+    /**
+     * Resolve the scopes to check for the feature, broadest first.
+     *
+     * Scopes that cascade are checked after the scopes they cascade from,
+     * skipping any scope the feature's resolver does not accept.
+     *
+     * @param  string  $feature
+     * @param  mixed  $scope
+     * @return array<int, mixed>
+     */
+    protected function scopeCascade($feature, $scope)
+    {
+        if (! $scope instanceof FeatureScopeCascadeable) {
+            return [$this->resolveScope($scope)];
+        }
+
+        return Collection::make($scope->featureScopeCascade())
+            ->push($scope)
+            ->reject(fn ($scope) => $scope === null)
+            ->map(fn ($scope) => $this->resolveScope($scope))
+            ->uniqueStrict(fn ($scope) => Feature::serializeScope($scope))
+            ->filter(fn ($scope) => $this->featureAcceptsScope($feature, $scope))
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Determine if the feature's resolver accepts the given resolved scope.
+     *
+     * @param  string  $feature
+     * @param  mixed  $scope
+     * @return bool
+     */
+    protected function featureAcceptsScope($feature, $scope)
+    {
+        $resolver = $this->nameMap[$feature] ?? null;
+
+        if (is_callable($resolver) || (is_string($resolver) && class_exists($resolver))) {
+            return $this->isResolverValidForScope($resolver, $scope);
+        }
+
+        return true;
     }
 
     /**
@@ -463,13 +535,18 @@ class Decorator implements CanListStoredFeatures, CanSetManyFeaturesForScopes, D
      * @param  string  $feature
      * @param  mixed  $scope
      * @param  callable  $hook
+     * @param  bool  $cascading
      * @return mixed
      */
-    protected function resolveBeforeHook($feature, $scope, $hook)
+    protected function resolveBeforeHook($feature, $scope, $hook, $cascading = false)
     {
         if ($scope === null && ! $this->canHandleNullScope($hook)) {
             Event::dispatch(new UnexpectedNullScopeEncountered($feature));
 
+            return null;
+        }
+
+        if ($cascading && ! $this->isResolverValidForScope($hook, $scope)) {
             return null;
         }
 
@@ -693,22 +770,16 @@ class Decorator implements CanListStoredFeatures, CanSetManyFeaturesForScopes, D
      */
     public function definedFeaturesForScope($scope)
     {
-        $scope = $this->resolveScope($scope);
-
         if ($this->driver instanceof DefinesFeaturesExternally) {
-            return collect($this->driver->definedFeaturesForScope($scope));
+            return collect($this->driver->definedFeaturesForScope($this->resolveScope($scope)));
         }
 
         return collect($this->nameMap)
             ->only($this->defined())
-            ->filter(function ($resolver) use ($scope) {
-                if (is_callable($resolver) || (is_string($resolver) && class_exists($resolver))) {
-                    return $this->isResolverValidForScope($resolver, $scope);
-                }
-
-                return true;
-            })
-            ->keys();
+            ->keys()
+            ->filter(fn ($feature) => Collection::make($this->scopeCascade($feature, $scope))
+                ->contains(fn ($scope) => $this->featureAcceptsScope($feature, $scope)))
+            ->values();
     }
 
     /**
