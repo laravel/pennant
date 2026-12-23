@@ -65,6 +65,37 @@ class EnumTest extends TestCase
         $this->assertSame('resolved-value', Feature::value('new-api'));
     }
 
+    public function test_before_accepts_an_enum()
+    {
+        Feature::define(FeatureEnum::NewApi, fn () => 'resolved-value');
+        Feature::define('purchasing', fn () => 'resolved-value');
+        Feature::before(FeatureEnum::NewApi, fn () => 'before-value');
+        Feature::before('purchasing', fn () => 'before-value');
+        Feature::activate([FeatureEnum::NewApi, FeatureEnum::Purchasing], 'stored-value');
+        Feature::flushCache();
+
+        $this->assertSame('before-value', Feature::value(FeatureEnum::NewApi));
+        $this->assertSame('before-value', Feature::value('new-api'));
+        $this->assertSame('before-value', Feature::value(FeatureEnum::Purchasing));
+        $this->assertSame([
+            'new-api' => 'before-value',
+            'purchasing' => 'before-value',
+        ], Feature::values([FeatureEnum::NewApi, FeatureEnum::Purchasing]));
+    }
+
+    public function test_before_resolves_integer_backed_and_pure_enums_to_their_feature_names()
+    {
+        Feature::define('1', fn () => 'resolved-value');
+        Feature::define('NewApi', fn () => 'resolved-value');
+        Feature::before(IntegerFeatureEnum::NewApi, fn () => 'integer-before-value');
+        Feature::before(PureFeatureEnum::NewApi, fn () => 'pure-before-value');
+
+        $this->assertSame('integer-before-value', Feature::value('1'));
+        $this->assertSame('integer-before-value', Feature::value(IntegerFeatureEnum::NewApi));
+        $this->assertSame('pure-before-value', Feature::value('NewApi'));
+        $this->assertSame('pure-before-value', Feature::value(PureFeatureEnum::NewApi));
+    }
+
     public function test_value_and_values_accept_enums()
     {
         Feature::define(FeatureEnum::NewApi, fn () => true);
