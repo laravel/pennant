@@ -175,13 +175,20 @@ class CascadingScopeTest extends TestCase
         $this->assertFalse(Feature::for(null)->active(CascadingUserFeature::class));
     }
 
-    public function test_feature_can_cascade_to_scopes_its_resolver_accepts()
+    public function test_given_scope_is_checked_last_when_the_cascade_omits_it()
     {
         $tim = new CascadingUser('tim', new CascadingOrganization('acme'));
+        $jess = new CascadingUser('jess', new CascadingOrganization('other'));
 
         $this->assertTrue(Feature::for($tim)->active(CascadingOrganizationFeature::class));
-        $this->assertFalse(Feature::for(new CascadingUser('jess', new CascadingOrganization('other')))->active(CascadingOrganizationFeature::class));
+        $this->assertFalse(Feature::for($jess)->active(CascadingOrganizationFeature::class));
         $this->assertSame([CascadingOrganizationFeature::class => true], Feature::for($tim)->all());
+
+        Feature::for($tim)->activate(CascadingOrganizationFeature::class, 'user-value');
+        Feature::for($jess)->activate(CascadingOrganizationFeature::class, 'user-value');
+
+        $this->assertTrue(Feature::for($tim)->value(CascadingOrganizationFeature::class));
+        $this->assertSame('user-value', Feature::for($jess)->value(CascadingOrganizationFeature::class));
     }
 
     public function test_missing_scopes_in_the_cascade_are_skipped()
@@ -275,9 +282,9 @@ class CascadingFeature
     public function cascade(mixed $scope): array
     {
         return match (true) {
-            $scope instanceof CascadingUser => [new GlobalScope, $scope->organization, $scope],
-            $scope instanceof CascadingOrganization => [new GlobalScope, $scope],
-            default => [$scope],
+            $scope instanceof CascadingUser => [new GlobalScope, $scope->organization],
+            $scope instanceof CascadingOrganization => [new GlobalScope],
+            default => [],
         };
     }
 
@@ -296,7 +303,7 @@ class CascadingFeatureMostSpecificFirst extends CascadingFeature
 {
     public function cascade(mixed $scope): array
     {
-        return array_reverse(parent::cascade($scope));
+        return [$scope, ...array_reverse(parent::cascade($scope))];
     }
 }
 
@@ -312,7 +319,7 @@ class CascadingUserFeature
 {
     public function cascade(CascadingUser $user): array
     {
-        return [new GlobalScope, $user];
+        return [new GlobalScope];
     }
 
     public function resolve(mixed $scope)
@@ -328,8 +335,8 @@ class CascadingOrganizationFeature
         return [$user->organization];
     }
 
-    public function resolve(CascadingOrganization $organization)
+    public function resolve(CascadingOrganization|CascadingUser $scope)
     {
-        return $organization->id === 'acme';
+        return $scope instanceof CascadingOrganization && $scope->id === 'acme';
     }
 }

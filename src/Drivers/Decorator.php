@@ -478,6 +478,8 @@ class Decorator implements CanListStoredFeatures, CanSetManyFeaturesForScopes, D
     /**
      * Resolve the scopes to check for the feature, in the order the feature cascades through them.
      *
+     * The given scope is always checked, last unless the feature's cascade places it earlier.
+     *
      * @param  string  $feature
      * @param  mixed  $scope
      * @return array<int, mixed>
@@ -495,6 +497,7 @@ class Decorator implements CanListStoredFeatures, CanSetManyFeaturesForScopes, D
         return Collection::make($cascade($scope))
             ->reject(fn ($scope) => $scope === null)
             ->map(fn ($scope) => $this->resolveScope($scope))
+            ->push($scope)
             ->uniqueStrict(fn ($scope) => Feature::serializeScope($scope))
             ->values()
             ->all();
@@ -759,10 +762,9 @@ class Decorator implements CanListStoredFeatures, CanSetManyFeaturesForScopes, D
 
         return collect($this->nameMap)
             ->only($this->defined())
-            ->filter(function ($resolver, $feature) use ($scope) {
+            ->filter(function ($resolver) use ($scope) {
                 if (is_callable($resolver) || (is_string($resolver) && class_exists($resolver))) {
-                    return $this->isResolverValidForScope($resolver, $scope)
-                        || (($cascade = $this->cascadeHook($feature)) !== null && $this->isResolverValidForScope($cascade, $scope));
+                    return $this->isResolverValidForScope($resolver, $scope);
                 }
 
                 return true;
