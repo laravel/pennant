@@ -367,14 +367,16 @@ class Decorator implements CanListStoredFeatures, CanSetManyFeaturesForScopes, D
                 ->all();
         })->all();
 
+        /** @var array<string, array<int, mixed>> $unresolved */
         $unresolved = $levels
             ->map(fn ($scopes, $feature) => array_diff_key($scopes, $resolvedBefore[$feature]))
-            ->reject(fn ($scopes) => $scopes === []);
+            ->reject(fn ($scopes) => $scopes === [])
+            ->all();
 
         $results = array_replace_recursive(
             $levels->all(),
             $resolvedBefore,
-            $unresolved->isEmpty() ? [] : $this->driver->getAll($unresolved->all()),
+            $unresolved === [] ? [] : $this->driver->getAll($unresolved),
         );
 
         return $cascades->map(function ($cascades, $feature) use ($levels, $results) {
