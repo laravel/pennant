@@ -1668,6 +1668,57 @@ class DatabaseDriverTest extends TestCase
         ], $values);
     }
 
+    public function test_it_can_intercept_closure_based_feature_values_using_before_hook()
+    {
+        $queries = 0;
+        Feature::define('foo', fn ($scope) => 'resolved-value');
+        Feature::before('foo', fn ($scope) => "before-{$scope}");
+        DB::listen(function (QueryExecuted $event) use (&$queries) {
+            $queries++;
+        });
+
+        $this->assertSame('before-user:1', Feature::for('user:1')->value('foo'));
+        Feature::flushCache();
+        $this->assertSame(['foo' => 'before-user:2'], Feature::for('user:2')->all());
+
+        $this->assertSame(0, $queries);
+        $this->assertSame(0, DB::table('features')->count());
+    }
+
+    public function test_closure_based_before_hook_returning_null_falls_through_to_stored_value()
+    {
+        Feature::define('foo', fn ($scope) => "resolved-{$scope}");
+        Feature::before('foo', fn ($scope) => $scope === 'user:2' ? null : "before-{$scope}");
+
+        $values = Feature::getAll([
+            'foo' => ['user:1', 'user:2', 'user:3'],
+        ]);
+
+        $this->assertSame([
+            'foo' => ['before-user:1', 'resolved-user:2', 'before-user:3'],
+        ], $values);
+        $this->assertSame(1, DB::table('features')->count());
+        $this->assertDatabaseHas('features', [
+            'name' => 'foo',
+            'scope' => 'user:2',
+            'value' => json_encode('resolved-user:2'),
+        ]);
+    }
+
+    public function test_it_handles_null_scope_for_closure_based_before_hook()
+    {
+        Event::fake(UnexpectedNullScopeEncountered::class);
+        Feature::define('foo', fn ($scope) => 'resolved-value');
+        Feature::define('bar', fn ($scope) => 'resolved-value');
+        Feature::before('foo', fn (string $scope) => 'before-value');
+        Feature::before('bar', fn (?string $scope) => 'before-value');
+
+        $this->assertSame('resolved-value', Feature::for(null)->value('foo'));
+        $this->assertSame('before-value', Feature::for(null)->value('bar'));
+
+        Event::assertDispatchedTimes(UnexpectedNullScopeEncountered::class, 1);
+    }
+
     public function test_it_keys_by_feature_name()
     {
         Feature::define(FeatureWithName::class);

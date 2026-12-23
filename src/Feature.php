@@ -21,6 +21,7 @@ use Illuminate\Support\Facades\Facade;
  * @method static \Laravel\Pennant\FeatureManager setContainer(\Illuminate\Container\Container $container)
  * @method static void discover(string $namespace = 'App\\Features', string|null $path = null)
  * @method static void define(\BackedEnum|\UnitEnum|string $feature, mixed $resolver = null)
+ * @method static void before(\BackedEnum|\UnitEnum|string $feature, callable $callback)
  * @method static bool isResolverValidForScope(callable|string $resolver, mixed $scope)
  * @method static array defined()
  * @method static array stored()
