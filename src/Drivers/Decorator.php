@@ -495,7 +495,6 @@ class Decorator implements CanListStoredFeatures, CanSetManyFeaturesForScopes, D
         }
 
         return Collection::make($cascade($scope))
-            ->reject(fn ($scope) => $scope === null)
             ->map(fn ($scope) => $this->resolveScope($scope))
             ->push($scope)
             ->uniqueStrict(fn ($scope) => Feature::serializeScope($scope))

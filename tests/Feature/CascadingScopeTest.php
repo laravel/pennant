@@ -191,7 +191,7 @@ class CascadingScopeTest extends TestCase
         $this->assertSame('user-value', Feature::for($jess)->value(CascadingOrganizationFeature::class));
     }
 
-    public function test_missing_scopes_in_the_cascade_are_skipped()
+    public function test_null_scopes_in_the_cascade_are_checked()
     {
         $resolved = [];
         CascadingFeature::$resolve = function ($scope) use (&$resolved) {
@@ -199,10 +199,15 @@ class CascadingScopeTest extends TestCase
 
             return false;
         };
+        $tim = new CascadingUser('tim', null);
 
-        $this->assertFalse(Feature::for(new CascadingUser('tim', null))->active(CascadingFeature::class));
+        $this->assertFalse(Feature::for($tim)->active(CascadingFeature::class));
+        $this->assertSame(['__laravel_global', '__laravel_null', 'user|tim'], $resolved);
 
-        $this->assertSame(['__laravel_global', 'user|tim'], $resolved);
+        Feature::for(null)->activate(CascadingFeature::class, 'null-value');
+
+        $this->assertSame('null-value', Feature::for($tim)->value(CascadingFeature::class));
+        $this->assertFalse(Feature::for(new CascadingUser('jess', new CascadingOrganization('acme')))->value(CascadingFeature::class));
     }
 
     public function test_cascaded_scopes_are_resolved_to_their_identifiers()
