@@ -1987,6 +1987,18 @@ class DatabaseDriverTest extends TestCase
 
         $this->assertCount(1, DB::getQueryLog());
     }
+
+    public function test_it_does_not_mix_up_numeric_string_scopes_when_loading()
+    {
+        Feature::define('foo', false);
+        Feature::for('00123')->activate('foo');
+        Feature::for('123')->deactivate('foo');
+        Feature::flushCache();
+
+        $this->assertSame(['foo' => [false, true]], Feature::for(['123', '00123'])->load('foo'));
+        $this->assertTrue(Feature::for('00123')->active('foo'));
+        $this->assertFalse(Feature::for('123')->active('foo'));
+    }
 }
 
 class UnregisteredFeature
