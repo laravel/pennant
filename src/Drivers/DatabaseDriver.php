@@ -157,7 +157,7 @@ class DatabaseDriver implements CanListStoredFeatures, CanSetManyFeaturesForScop
         $inserts = new Collection;
 
         $results = $resolved->map(fn ($scopes, $feature) => $scopes->map(function ($scope) use ($feature, $records, $inserts) {
-            $filtered = $records->where('name', $feature)->where('scope', Feature::serializeScope($scope));
+            $filtered = $records->whereStrict('name', $feature)->whereStrict('scope', Feature::serializeScope($scope));
 
             if ($filtered->isNotEmpty()) {
                 return json_decode($filtered->first()->value, flags: JSON_OBJECT_AS_ARRAY | JSON_THROW_ON_ERROR);
